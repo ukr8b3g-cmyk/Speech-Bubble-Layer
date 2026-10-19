@@ -301,6 +301,8 @@ python -m py_compile __init__.py nodes_speech_bubble.py nodes_frame_cleanup.py
 
 ## ライセンスと素材
 
+作者のコード・文書・プリセット・同梱素材（PNG/SVG/WebP）は [MIT License](LICENSE) です。GPT等で本人が生成した素材も、作者が保有する権利の範囲で対象に含みます。フォント等の既存の第三者権利は変更しません。適用範囲とフォント参照は [NOTICE.md](NOTICE.md) を参照してください。
+
 素材パックを追加する場合は、各素材の配布元・ライセンス条件を確認してください。透明WebPまたはPNGを基本とし、元画像のフリンジや不要な背景を残さない素材を推奨します。
 
 ---
@@ -566,5 +568,7 @@ python -m py_compile __init__.py nodes_speech_bubble.py nodes_frame_cleanup.py
 - **The editor feels heavy:** close unused drawers and lower `supersample` if needed.
 
 ## License and assets
+
+The maintainer-authored code, documentation, presets, and included PNG/SVG/WebP artwork are licensed under the [MIT License](LICENSE), including images the maintainer reports generating with GPT or related tools, to the extent of rights held. Existing third-party rights, including font rights, are unchanged. See [NOTICE.md](NOTICE.md) for scope and font references.
 
 Before distributing additional packs, check each asset's source and license. Transparent WebP or PNG is recommended; remove background residue and edge fringing from source artwork.
