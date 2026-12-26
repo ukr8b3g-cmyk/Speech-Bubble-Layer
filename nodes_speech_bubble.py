@@ -1359,17 +1359,46 @@ def _draw_spaced_text(draw, x, y, text, font, fill, stroke_width, stroke_fill, l
     return cursor - x
 
 
+_VERTICAL_ROTATE_CHARS = "ー−－—―–-〜～〰~…‥＝=＿_（）［］｛｝〔〕【】〈〉《》「」『』()[]{}:;：；"
+_VERTICAL_PUNCTUATION_CHARS = "、。，．"
+_VERTICAL_CHAR_FALLBACK = {
+    "\u301C": "\uFF5E",  # 〜 -> ～
+    "\u2014": "\u2015",  # — -> ―
+    "\u2212": "\uFF0D",  # − -> －
+}
+
+
 def _vertical_glyph_rotation(character):
-    return math.pi / 2 if character in "ー−－—―-" else 0.0
+    character = str(character or "")
+    if not character:
+        return 0.0
+    return math.pi / 2 if character in _VERTICAL_ROTATE_CHARS else 0.0
+
+
+def _resolve_vertical_fallback_char(character, font):
+    alt = _VERTICAL_CHAR_FALLBACK.get(character)
+    if not alt or not hasattr(font, "getmask"):
+        return character
+    missing_mask = font.getmask("\uFFFF")
+    missing_bytes = bytes(missing_mask)
+    char_mask = font.getmask(character)
+    if char_mask.size == missing_mask.size and bytes(char_mask) == missing_bytes:
+        alt_mask = font.getmask(alt)
+        if alt_mask.size != missing_mask.size or bytes(alt_mask) != missing_bytes:
+            return alt
+    return character
 
 
 def _draw_vertical_glyph(surface, draw, x, y, column_width, line_height, character, font, fill, stroke_width, stroke_fill, bold=False):
     character = str(character or "")
     if not character:
         return
+    character = _resolve_vertical_fallback_char(character, font)
     bbox = draw.textbbox((0, 0), character, font=font, stroke_width=stroke_width)
     glyph_width = max(1, bbox[2] - bbox[0])
-    if not _vertical_glyph_rotation(character):
+    rotation = _vertical_glyph_rotation(character)
+    is_punctuation = character in _VERTICAL_PUNCTUATION_CHARS
+    if not rotation and not is_punctuation:
         _draw_spaced_text(
             draw,
             x + (column_width - glyph_width) / 2,
@@ -1383,7 +1412,8 @@ def _draw_vertical_glyph(surface, draw, x, y, column_width, line_height, charact
             bold,
         )
         return
-    padding = max(2, stroke_width * 2)
+    bold_pad = max(2, int(round(getattr(font, "size", 0) * 0.05))) if bold else 0
+    padding = max(4, stroke_width * 2 + 4 + bold_pad)
     glyph_height = max(1, bbox[3] - bbox[1])
     tile = Image.new("RGBA", (glyph_width + padding * 2, glyph_height + padding * 2), (0, 0, 0, 0))
     tile_draw = ImageDraw.Draw(tile)
@@ -1399,10 +1429,20 @@ def _draw_vertical_glyph(surface, draw, x, y, column_width, line_height, charact
         0,
         bold,
     )
-    rotated = tile.rotate(90, expand=True)
+    ink_bbox = tile.getbbox()
+    if not ink_bbox:
+        return
+    cropped = tile.crop(ink_bbox)
+    if is_punctuation:
+        paste_x = int(round(x + column_width * 0.86 - cropped.width))
+        paste_y = int(round(y + line_height * 0.08))
+        _paste_clipped(surface, cropped, paste_x, paste_y)
+        return
+    # Pillow rotates counter-clockwise for positive angles; -90 is clockwise.
+    rotated = cropped.rotate(-90, expand=True)
     paste_x = int(round(x + (column_width - rotated.width) / 2))
     paste_y = int(round(y + (line_height - rotated.height) / 2))
-    surface.alpha_composite(rotated, (paste_x, paste_y))
+    _paste_clipped(surface, rotated, paste_x, paste_y)
 
 
 def _spaced_text_width(draw, text, font, letter_spacing=0):
