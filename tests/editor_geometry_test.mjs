@@ -135,7 +135,15 @@ assert.ok(html.includes('function meltingPath(intensity=0)'));
 assert.ok(html.includes('"base-melting":{family:"special",intensity:0'));
 assert.ok(html.includes('resizedEdges(d,local,isFixedPathItem(d.item)||!event.shiftKey)'));
 assert.ok(html.includes('originalW:d.bounds.w,originalH:d.bounds.h},p,!event.shiftKey'));
-assert.ok(html.includes('/speech_bubble/frame-assets'));
+// The editor is served from extensions/<name>/, including behind a base path.
+const popupRoutes = Array.from(html.matchAll(/["`](\.\.\/\.\.\/api\/speech_bubble\/[\w/-]+)/g), m => m[1]);
+for (const endpoint of ['frame-assets', 'assets/sfx', 'assets/shapes', 'font-file/', 'presets', 'fonts']) {
+  assert.ok(popupRoutes.includes('../../api/speech_bubble/' + endpoint), endpoint);
+}
+for (const route of popupRoutes) {
+  assert.ok(new URL(route, 'https://example.test/base/extensions/ComfyUI-Speech-Bubble/speech-bubble-editor.html').pathname.startsWith('/base/api/speech_bubble/'));
+}
+assert.doesNotMatch(html, /["`]\/speech_bubble\//);
 assert.ok(!html.includes('id:"pop-animal-parade-frame-v1"'));
 assert.ok(html.includes('value.renderMode'));
 assert.ok(html.includes('function edgeRepeatLayout'));
