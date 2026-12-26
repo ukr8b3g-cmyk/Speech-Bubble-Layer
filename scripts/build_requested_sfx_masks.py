@@ -3,10 +3,82 @@
 from __future__ import annotations
 
 import random
+import struct
 import unicodedata
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
+
+
+# Map standard horizontal punctuation/brackets to vertical presentation forms.
+# If a font lacks the mapped glyph, glyph() falls back to the original character
+# (rotated 90 degrees clockwise unless listed in VERTICAL_NO_ROTATE_FALLBACK).
+VERTICAL_CHAR_MAP = {
+    "\u2026": "\uFE19",  # … -> ︙
+    "\u2025": "\uFE30",  # ‥ -> ︰
+    "\u2014": "\uFE31",  # — -> ︱
+    "\u2015": "\uFE31",  # ― -> ︱
+    "\u2013": "\uFE32",  # – -> ︲
+    "\uFF3F": "\uFE33",  # ＿ -> ︳
+    "\uFF08": "\uFE35",  # （ -> ︵
+    "\uFF09": "\uFE36",  # ） -> ︶
+    "\uFF5B": "\uFE37",  # ｛ -> ︷
+    "\uFF5D": "\uFE38",  # ｝ -> ︸
+    "\u3014": "\uFE39",  # 〔 -> ︹
+    "\u3015": "\uFE3A",  # 〕 -> ︺
+    "\u3010": "\uFE3B",  # 【 -> ︻
+    "\u3011": "\uFE3C",  # 】 -> ︼
+    "\u300A": "\uFE3D",  # 《 -> ︽
+    "\u300B": "\uFE3E",  # 》 -> ︾
+    "\u3008": "\uFE3F",  # 〈 -> ︿
+    "\u3009": "\uFE40",  # 〉 -> ﹀
+    "\u300C": "\uFE41",  # 「 -> ﹁
+    "\u300D": "\uFE42",  # 」 -> ﹂
+    "\u300E": "\uFE43",  # 『 -> ﹃
+    "\u300F": "\uFE44",  # 』 -> ﹄
+    "\uFF3B": "\uFE47",  # ［ -> ﹇
+    "\uFF3D": "\uFE48",  # ］ -> ﹈
+    "\uFF1A": "\uFE13",  # ： -> ︓
+    "\uFF1B": "\uFE14",  # ； -> ︔
+    "\u3001": "\uFE11",  # 、 -> ︑
+    "\u3002": "\uFE12",  # 。 -> ︒
+    "\uFF0C": "\uFE10",  # ， -> ︐
+    "\uFF0E": "\uFE12",  # ． -> ︒
+}
+
+# Characters that remain upright when their vertical presentation form is absent.
+VERTICAL_NO_ROTATE_FALLBACK = frozenset({"\u3001", "\u3002", "\uFF0C", "\uFF0E"})
+
+# Characters rotated 90 degrees clockwise in vertical writing.
+VERTICAL_ROTATE_CHARS = frozenset({
+    "\u30FC",  # ー prolonged sound mark
+    "\u301C",  # 〜 wave dash
+    "\uFF5E",  # ～ fullwidth tilde
+    "\u3030",  # 〰 wavy dash
+    "~",
+    "\u2212",  # − minus sign
+    "\uFF0D",  # － fullwidth hyphen-minus
+    "-",
+    "\uFF1D",  # ＝ fullwidth equals sign
+    "=",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    ":",
+    ";",
+    "_",
+})
+
+# CP932/Windows brush-font equivalents used only when the primary glyph is missing.
+CHAR_FALLBACK_MAP = {
+    "\u301C": "\uFF5E",  # 〜 -> ～
+    "\u2014": "\u2015",  # — -> ―
+    "\u2212": "\uFF0D",  # − -> －
+}
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,17 +161,161 @@ def font_for(size: int) -> ImageFont.FreeTypeFont:
     raise FileNotFoundError("No Japanese-capable Windows font was found")
 
 
-def glyph(text: str, size: int) -> Image.Image:
+@lru_cache(maxsize=16)
+def _read_cmap_codepoints(font_path: str, font_index: int) -> frozenset[int] | None:
+    """Read supported Unicode codepoints from a TTF/OTF/TTC cmap table."""
+    try:
+        data = Path(font_path).read_bytes()
+    except OSError:
+        return None
+    if len(data) < 12:
+        return None
+    tag = data[:4]
+    if tag == b"ttcf":
+        num_fonts = struct.unpack_from(">I", data, 8)[0]
+        if num_fonts == 0:
+            return None
+        sfnt_offset = struct.unpack_from(">I", data, 12 + 4 * min(max(0, font_index), num_fonts - 1))[0]
+    elif tag in (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1"):
+        sfnt_offset = 0
+    else:
+        return None
+
+    if sfnt_offset + 12 > len(data):
+        return None
+    num_tables = struct.unpack_from(">H", data, sfnt_offset + 4)[0]
+    cmap_offset = None
+    for i in range(num_tables):
+        entry = sfnt_offset + 12 + i * 16
+        if entry + 16 > len(data):
+            return None
+        table_tag, _, table_offset, _ = struct.unpack_from(">4sIII", data, entry)
+        if table_tag == b"cmap":
+            cmap_offset = table_offset
+            break
+    if cmap_offset is None or cmap_offset + 4 > len(data):
+        return None
+
+    num_subtables = struct.unpack_from(">H", data, cmap_offset + 2)[0]
+    chosen_f12 = None
+    chosen_f4 = None
+    for i in range(num_subtables):
+        sub_entry = cmap_offset + 4 + i * 8
+        if sub_entry + 8 > len(data):
+            break
+        platform_id, encoding_id, sub_offset = struct.unpack_from(">HHI", data, sub_entry)
+        abs_offset = cmap_offset + sub_offset
+        if abs_offset + 2 > len(data):
+            continue
+        fmt = struct.unpack_from(">H", data, abs_offset)[0]
+        if fmt == 12 and (platform_id, encoding_id) in ((3, 10), (0, 4), (0, 3)):
+            chosen_f12 = abs_offset
+        elif fmt == 4 and (platform_id, encoding_id) in ((3, 1), (0, 3), (0, 2), (0, 1), (0, 0)):
+            if chosen_f4 is None or (platform_id, encoding_id) == (3, 1):
+                chosen_f4 = abs_offset
+
+    codepoints: set[int] = set()
+    if chosen_f12 is not None and chosen_f12 + 16 <= len(data):
+        num_groups = struct.unpack_from(">I", data, chosen_f12 + 12)[0]
+        for i in range(num_groups):
+            grp_offset = chosen_f12 + 16 + i * 12
+            if grp_offset + 12 > len(data):
+                break
+            start_cp, end_cp, start_gid = struct.unpack_from(">III", data, grp_offset)
+            if start_cp <= end_cp <= 0x10FFFF:
+                if start_gid != 0:
+                    codepoints.update(range(start_cp, end_cp + 1))
+                elif end_cp > start_cp:
+                    codepoints.update(range(start_cp + 1, end_cp + 1))
+        return frozenset(codepoints)
+
+    if chosen_f4 is not None and chosen_f4 + 16 <= len(data):
+        seg_count = struct.unpack_from(">H", data, chosen_f4 + 6)[0] // 2
+        ends_pos = chosen_f4 + 14
+        starts_pos = ends_pos + 2 * seg_count + 2
+        deltas_pos = starts_pos + 2 * seg_count
+        id_range_pos = deltas_pos + 2 * seg_count
+        if id_range_pos + 2 * seg_count > len(data):
+            return None
+        end_codes = struct.unpack_from(f">{seg_count}H", data, ends_pos)
+        start_codes = struct.unpack_from(f">{seg_count}H", data, starts_pos)
+        id_deltas = struct.unpack_from(f">{seg_count}h", data, deltas_pos)
+        id_ranges = struct.unpack_from(f">{seg_count}H", data, id_range_pos)
+        for seg_idx, (start_cp, end_cp, delta, range_offset) in enumerate(
+            zip(start_codes, end_codes, id_deltas, id_ranges)
+        ):
+            if start_cp == 0xFFFF and end_cp == 0xFFFF:
+                continue
+            for cp in range(start_cp, end_cp + 1):
+                if range_offset == 0:
+                    gid = (cp + delta) & 0xFFFF
+                else:
+                    gid_pos = id_range_pos + 2 * seg_idx + range_offset + 2 * (cp - start_cp)
+                    if gid_pos + 2 > len(data):
+                        continue
+                    gid = struct.unpack_from(">H", data, gid_pos)[0]
+                    if gid != 0:
+                        gid = (gid + delta) & 0xFFFF
+                if gid != 0:
+                    codepoints.add(cp)
+        return frozenset(codepoints)
+
+    return None
+
+
+def _font_has_char(font: ImageFont.FreeTypeFont, char: str) -> bool:
+    if len(char) != 1:
+        return False
+    font_path = getattr(font, "path", None)
+    if isinstance(font_path, (str, Path)):
+        font_index = int(getattr(font, "index", 0) or 0)
+        codepoints = _read_cmap_codepoints(str(font_path), font_index)
+        if codepoints is not None:
+            return ord(char) in codepoints
+    mask = font.getmask(char)
+    if mask.size[0] == 0 or mask.size[1] == 0:
+        return False
+    missing_mask = font.getmask("\uFFFF")
+    return not (mask.size == missing_mask.size and bytes(mask) == bytes(missing_mask))
+
+
+def resolve_vertical_glyph(text: str, font: ImageFont.FreeTypeFont) -> tuple[str, bool]:
+    """Return (render_text, rotate_cw) for vertical Japanese typesetting."""
+    if len(text) != 1:
+        return text, False
+    if text in VERTICAL_CHAR_MAP:
+        mapped = VERTICAL_CHAR_MAP[text]
+        if _font_has_char(font, mapped):
+            return mapped, False
+        rotate_cw = text not in VERTICAL_NO_ROTATE_FALLBACK
+        fallback = text
+    elif text in VERTICAL_ROTATE_CHARS:
+        rotate_cw = True
+        fallback = text
+    else:
+        return text, False
+    if not _font_has_char(font, fallback):
+        alt = CHAR_FALLBACK_MAP.get(fallback)
+        if alt and _font_has_char(font, alt):
+            fallback = alt
+    return fallback, rotate_cw
+
+
+def glyph(text: str, size: int, vertical: bool = False) -> Image.Image:
     has_dakuten = "\u3099" in text or "\u309B" in text
     base_text = "".join(char for char in text if char not in {"\u3099", "\u309B"})
     font = font_for(size)
+    if vertical:
+        render_text_value, rotate_cw = resolve_vertical_glyph(base_text, font)
+    else:
+        render_text_value, rotate_cw = base_text, False
     probe = Image.new("L", (size * 4, size * 4), 0)
-    box = ImageDraw.Draw(probe).textbbox((0, 0), base_text, font=font, stroke_width=2)
+    box = ImageDraw.Draw(probe).textbbox((0, 0), render_text_value, font=font, stroke_width=2)
     layer = Image.new("L", (max(16, box[2] - box[0] + 32), max(16, box[3] - box[1] + 32)), 0)
     draw = ImageDraw.Draw(layer)
     draw.text(
         (16 - box[0], 16 - box[1]),
-        base_text,
+        render_text_value,
         font=font,
         fill=255,
         stroke_width=2,
@@ -115,7 +331,15 @@ def glyph(text: str, size: int) -> Image.Image:
         draw.rounded_rectangle((left, top, left + width, top + height), radius=width // 2, fill=255)
         draw.rounded_rectangle((left + width * 2, top - size // 24, left + width * 3, top + height - size // 24), radius=width // 2, fill=255)
     bbox = layer.getbbox()
-    return layer.crop(bbox) if bbox else Image.new("L", (1, 1), 0)
+    if not bbox:
+        return Image.new("L", (1, 1), 0)
+    result = layer.crop(bbox)
+    if rotate_cw:
+        result = result.rotate(-90, expand=True)
+        rotated_bbox = result.getbbox()
+        if rotated_bbox:
+            result = result.crop(rotated_bbox)
+    return result
 
 
 def render_text(asset_id: str, text: str, orientation: str) -> Image.Image:
@@ -131,9 +355,9 @@ def render_text(asset_id: str, text: str, orientation: str) -> Image.Image:
         y = 32
         for index, (char, factor) in enumerate(zip(chars, factors)):
             target_h = max(20, round(base * factor))
-            if char in "….":
+            if char == ".":
                 target_h = max(14, round(target_h * 0.35))
-            src = glyph(char, max(120, round(target_h * 2.15)))
+            src = glyph(char, max(120, round(target_h * 2.15)), vertical=True)
             target_w = max(18, round(target_h * (src.width / max(1, src.height)) * (1.24 - index * .04)))
             src = src.resize((target_w, target_h), Image.Resampling.LANCZOS)
             src = src.filter(ImageFilter.MaxFilter(5 if char not in "…." else 3))
@@ -149,7 +373,7 @@ def render_text(asset_id: str, text: str, orientation: str) -> Image.Image:
     factors = [1.25 - .42 * (i / max(1, len(chars) - 1)) for i in range(len(chars))]
     widths = []
     for char, factor in zip(chars, factors):
-        src = glyph(char, round(190 * factor))
+        src = glyph(char, round(190 * factor), vertical=False)
         widths.append((char, src, factor))
     gap = 8
     total = sum(max(24, src.width) for _, src, _ in widths) + gap * max(0, len(widths) - 1)
@@ -178,9 +402,9 @@ def render_clean_text(text: str, orientation: str) -> Image.Image:
         y = 30
         for char, factor in zip(chars, factors):
             target_h = max(18, round(base * factor))
-            if char in "….":
+            if char == ".":
                 target_h = max(14, round(target_h * 0.36))
-            src = glyph(char, max(120, round(target_h * 2.0)))
+            src = glyph(char, max(120, round(target_h * 2.0)), vertical=True)
             scale = target_h / max(1, src.height)
             target_w = max(16, round(src.width * scale))
             src = src.resize((target_w, target_h), Image.Resampling.LANCZOS)
@@ -189,7 +413,7 @@ def render_clean_text(text: str, orientation: str) -> Image.Image:
             y += target_h + gap
     else:
         font_size = 178
-        rendered = [(char, glyph(char, font_size)) for char in chars]
+        rendered = [(char, glyph(char, font_size, vertical=False)) for char in chars]
         gap = 8
         raw_width = sum(max(18, image.width) for _, image in rendered) + gap * max(0, len(rendered) - 1)
         raw_height = max((image.height for _, image in rendered), default=1)

@@ -120,15 +120,42 @@ const verticalBase = trackingContext.textContentSize({ ...horizontal, text:"ABC"
 const verticalSpaced = trackingContext.textContentSize({ ...horizontal, text:"ABC", writing:"vertical-rl", tracking:100 });
 assert.equal(verticalSpaced.w, verticalBase.w);
 assert.ok(verticalSpaced.h > verticalBase.h);
+assert.equal(trackingContext.verticalGlyphRotation(""), 0);
 assert.equal(trackingContext.verticalGlyphRotation("2"), 0);
 assert.equal(trackingContext.verticalGlyphRotation("ー"), Math.PI / 2);
 assert.equal(trackingContext.verticalGlyphRotation("－"), Math.PI / 2);
+assert.equal(trackingContext.verticalGlyphRotation("…"), Math.PI / 2);
+assert.equal(trackingContext.verticalGlyphRotation("〜"), Math.PI / 2);
+assert.equal(trackingContext.verticalGlyphRotation("～"), Math.PI / 2);
+assert.equal(trackingContext.verticalGlyphRotation("「"), Math.PI / 2);
+assert.equal(trackingContext.verticalGlyphRotation("」"), Math.PI / 2);
+assert.equal(trackingContext.verticalGlyphRotation("、"), 0);
+assert.equal(trackingContext.verticalGlyphRotation("。"), 0);
 trackingContext.ctx.calls.length=0;
 trackingContext.drawVerticalGlyph("2",10,120,5,100,80,0);
 assert.deepEqual(trackingContext.ctx.calls, [["fillText","2",65,5]]);
 trackingContext.ctx.calls.length=0;
 trackingContext.drawVerticalGlyph("ー",10,120,5,100,80,0);
 assert.deepEqual(trackingContext.ctx.calls, [["translate",70,55],["rotate",Math.PI/2],["fillText","ー",-5,-40]]);
+trackingContext.ctx.calls.length=0;
+trackingContext.drawVerticalGlyph("…",10,120,5,100,80,0);
+assert.deepEqual(trackingContext.ctx.calls, [["translate",70,55],["rotate",Math.PI/2],["fillText","…",-5,-40]]);
+trackingContext.ctx.calls.length=0;
+trackingContext.drawVerticalGlyph("、",10,120,5,100,80,0);
+assert.deepEqual(trackingContext.ctx.calls, [["fillText","、",105,-39]]);
+trackingContext.ctx.measureText = (ch) => ({
+  width: 100,
+  actualBoundingBoxLeft: -3,
+  actualBoundingBoxRight: 34,
+  actualBoundingBoxAscent: -70,
+  actualBoundingBoxDescent: 98,
+});
+trackingContext.ctx.calls.length=0;
+trackingContext.drawVerticalGlyph("、",0,120,0,115,100,0);
+assert.equal(trackingContext.ctx.calls[0][0], "fillText");
+assert.equal(trackingContext.ctx.calls[0][1], "、");
+assert.ok(Math.abs(trackingContext.ctx.calls[0][2] - (120 * 0.86 - 34)) < 1e-6);
+assert.ok(Math.abs(trackingContext.ctx.calls[0][3] - (115 * 0.08 - 70)) < 1e-6);
 assert.ok(!html.includes('id:"base-melting"'));
 assert.ok(!html.includes('id:"base-hexagon"'));
 assert.ok(html.includes('function meltingPath(intensity=0)'));

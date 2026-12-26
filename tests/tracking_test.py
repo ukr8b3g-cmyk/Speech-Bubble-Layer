@@ -47,8 +47,25 @@ assert [call[1] for call in spaced_draw.calls] == ["A", "B"]
 assert module._wrap_lines(measure, "ABC", font, 30, 5) == ["AB", "C"]
 assert module._wrap_lines(measure, "ABC", font, 30, -2) == ["ABC"]
 assert module._wrap_lines(measure, "AB\nCD", font, 100, 20) == ["AB", "CD"]
+assert module._vertical_glyph_rotation("") == 0
 assert module._vertical_glyph_rotation("2") == 0
 assert module._vertical_glyph_rotation("ー") == module.math.pi / 2
 assert module._vertical_glyph_rotation("－") == module.math.pi / 2
+assert module._vertical_glyph_rotation("…") == module.math.pi / 2
+assert module._vertical_glyph_rotation("〜") == module.math.pi / 2
+assert module._vertical_glyph_rotation("～") == module.math.pi / 2
+assert module._vertical_glyph_rotation("「") == module.math.pi / 2
+assert module._vertical_glyph_rotation("」") == module.math.pi / 2
+assert module._vertical_glyph_rotation("、") == 0
+assert module._vertical_glyph_rotation("。") == 0
+
+hgrgy_path = Path(r"C:\Windows\Fonts\HGRGY.TTC")
+if hgrgy_path.exists():
+    from PIL import ImageFont
+
+    brush_font = ImageFont.truetype(str(hgrgy_path), 64)
+    assert module._resolve_vertical_fallback_char("〜", brush_font) == "～"
+    assert module._resolve_vertical_fallback_char("—", brush_font) == "―"
+    assert module._resolve_vertical_fallback_char("−", brush_font) == "－"
 
 print("tracking measurement, drawing, and wrapping: pass")
